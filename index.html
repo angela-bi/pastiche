@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        font-family: monospace;
+      }
+
+      #container {
+        position: relative;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        touch-action: none;
+      }
+
+      #layerContainer canvas,
+      #drawCanvas {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%) scaleX(-1); /* remove scaleX if not needed */
+        max-width: 100vw;
+        max-height: 100vh;
+        object-fit: cover; /* or cover depending on preference */
+      }
+
+      video {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%) scaleX(-1); /* remove scaleX if not needed */
+        max-width: 100vw;
+        max-height: 100vh;
+        object-fit: cover; /* or cover depending on preference */
+      }
+
+      #layerContainer {
+        pointer-events: none;
+      }
+
+      #drawCanvas {
+        z-index: 50;
+        pointer-events: auto;
+      }
+
+      #controls {
+        position: absolute;
+        bottom: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 100;
+        background: rgba(255, 255, 255, 0.95);
+        padding: 8px;
+        border-radius: 10px;
+        display: flex;
+        gap: 8px;
+      }
+
+      button {
+        padding: 8px 12px;
+        font-weight: 700;
+        border-radius: 8px;
+        border: none;
+        cursor: pointer;
+      }
+
+      button.active {
+        background: #000;
+        color: #fff;
+      }
+
+      #lassoFill {
+        width: 48px; /* adjust size as needed */
+        height: 48px;
+        background-image: url("lasso_black.png");
+        background-repeat: no-repeat;
+        background-position: center;
+        background-size: contain;
+        /* background-color: white; */
+        border: none;
+        cursor: pointer;
+        transition: background-color 0.3s ease;
+        display: none;
+      }
+
+      #lassoFill.active {
+        background-image: url("lasso_white.png");
+        background-color: black;
+      }
+
+      #stampLasso {
+        width: 48px; /* adjust size as needed */
+        height: 48px;
+        background-image: url("stamp_black.png");
+        background-repeat: no-repeat;
+        background-position: center;
+        background-size: contain;
+        /* background-color: white; */
+        border: none;
+        cursor: pointer;
+        transition: background-color 0.3s ease;
+        display: none;
+      }
+
+      #stampLasso.active {
+        background-image: url("stamp_white.png");
+        background-color: black;
+      }
+
+      .stampPreset {
+        border-radius: 10px;
+        border: 2px solid transparent;
+        /* background-color: rgba(255, 255, 255, 0.85); */
+      }
+
+      .stampPreset.active {
+        border-color: black;
+      }
+    </style>
+  </head>
+
+  <body>
+    <div id="container">
+      <video id="cam" autoplay muted playsinline></video>
+      <div id="layerContainer"></div>
+      <canvas id="drawCanvas"></canvas>
+    </div>
+
+    <div id="controls">
+      <button id="startCamera">📷 Start Camera</button>
+      <button id="lassoFill" class="active"></button>
+      <button id="stampLasso"></button>
+    </div>
+    <script>
+      (() => {
+        const video = document.getElementById("cam");
+        const layerContainer = document.getElementById("layerContainer");
+        const drawCanvas = document.getElementById("drawCanvas");
+        const drawCtx = drawCanvas.getContext("2d");
+
+        const startCameraBtn = document.getElementById("startCamera");
+        const lassoBtn = document.getElementById("lassoFill");
+        const stampBtn = document.getElementById("stampLasso");
+
+        let toolMode = "lasso"; // "lasso" | "stamp"
+        let lassoPoints = [];
+        let drawingLasso = false;
+
+        let stampBrush = null;
+        let stamping = false;
+        let lastStampPos = null;
+
+        let currentFacing = "environment"; // start with rear camera
+
+        let stampPresets = [];
+        let activeStampId = null;
+
+        /* ---------- CAMERA LAYER ---------- */
+
+        const cameraCanvas = document.createElement("canvas");
+        const cameraCtx = cameraCanvas.getContext("2d");
+        layerContainer.appendChild(cameraCanvas);
+
+        const paintLayer = document.createElement("canvas");
+        const paintCtx = paintLayer.getContext("2d");
+        layerContainer.appendChild(paintLayer);
+
+        function resizeAll() {
+          const w = window.innerWidth;
+          const h = window.innerHeight;
+
+          [drawCanvas, cameraCanvas, paintLayer].forEach((c) => {
+            c.width = w;
+            c.height = h;
+            c.style.width = w + "px";
+            c.style.height = h + "px";
+          });
+        }
+
+        function renderCamera() {
+          if (video.readyState >= 2) {
+            cameraCtx.drawImage(
+              video,
+              0,
+              0,
+              cameraCanvas.width,
+              cameraCanvas.height
+            );
+
+            drawUTCClock(cameraCtx, cameraCanvas.width, cameraCanvas.height);
+          }
+          requestAnimationFrame(renderCamera);
+        }
+
+        async function startCamera(facing) {
+          try {
+            if (video.srcObject) {
+              video.srcObject.getTracks().forEach((track) => track.stop());
+            }
+            const stream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: facing },
+              audio: false,
+            });
+            video.srcObject = stream;
+            await video.play();
+
+            currentFacing = facing;
+
+            // Mirror video only if front camera (user)
+            if (currentFacing === "user") {
+              video.style.transform = "translate(-50%, -50%) scaleX(-1)";
+              cameraCanvas.style.transform = "translate(-50%, -50%) scaleX(-1)";
+              paintLayer.style.transform = "translate(-50%, -50%) scaleX(-1)";
+              drawCanvas.style.transform = "translate(-50%, -50%) scaleX(-1)";
+            } else {
+              video.style.transform = "translate(-50%, -50%) scaleX(1)";
+              cameraCanvas.style.transform = "translate(-50%, -50%) scaleX(1)";
+              paintLayer.style.transform = "translate(-50%, -50%) scaleX(1)";
+              drawCanvas.style.transform = "translate(-50%, -50%) scaleX(1)";
+            }
+
+            resizeAll();
+            renderCamera();
+
+            // Show controls after camera starts
+            lassoBtn.style.display = "block";
+            stampBtn.style.display = "block";
+            startCameraBtn.style.display = "none";
+          } catch (err) {
+            console.error("Camera error:", err);
+            alert("Camera access is required to use this app.");
+          }
+        }
+
+        startCameraBtn.onclick = () => startCamera(currentFacing);
+
+        function getSafeAreaInsets() {
+          const div = document.createElement("div");
+          div.style.cssText = `
+    position: fixed;
+    inset: 0;
+    padding:
+      env(safe-area-inset-top)
+      env(safe-area-inset-right)
+      env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
+  `;
+          document.body.appendChild(div);
+          const style = getComputedStyle(div);
+
+          const insets = {
+            top: parseFloat(style.paddingTop) || 0,
+            right: parseFloat(style.paddingRight) || 0,
+            bottom: parseFloat(style.paddingBottom) || 0,
+            left: parseFloat(style.paddingLeft) || 0,
+          };
+
+          document.body.removeChild(div);
+          return insets;
+        }
+
+        function drawUTCClock(ctx, w, h) {
+          const now = new Date();
+          const dateStr = now.toISOString().slice(0, 10);
+          const timeStr = now.toISOString().slice(11, 19);
+
+          const safe = getSafeAreaInsets();
+
+          const pad = 12;
+          const boxW = 200;
+          const boxH = 56;
+
+          const x = w - safe.right - pad;
+          const y = h - safe.bottom - pad;
+
+          ctx.save();
+
+          ctx.textAlign = "right";
+          ctx.textBaseline = "bottom";
+
+          ctx.font =
+            "500 17px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+          ctx.fillStyle = "rgba(255,255,255,0.85)";
+          ctx.fillText(dateStr, x - 8, y - 60);
+
+          ctx.fillText("pastiche: use the tools", x - 50, y - 300);
+
+          ctx.fillText("to draw, cut & stamp", x - 50, y - 200);
+
+          ctx.fillStyle = "rgba(255,255,255,0.95)";
+          ctx.fillText(`${timeStr} UTC`, x - 8, y - 40);
+
+          ctx.restore();
+        }
+
+        /* ---------- TOOL UI ---------- */
+
+        function setTool(mode) {
+          toolMode = mode;
+          stamping = false;
+          if (mode === "lasso") {
+            stampBrush = null; // reset brush when user switches to lasso mode
+          }
+          console.log("toolmode stamping", toolMode, stamping);
+
+          lassoBtn.classList.toggle("active", mode === "lasso");
+          stampBtn.classList.toggle("active", mode === "stamp");
+        }
+
+        lassoBtn.onclick = () => setTool("lasso");
+        stampBtn.onclick = () => setTool("stamp");
+
+        function createStampBrush(points) {
+          let minX = Infinity,
+            minY = Infinity,
+            maxX = -Infinity,
+            maxY = -Infinity;
+
+          points.forEach((p) => {
+            minX = Math.min(minX, p.x);
+            minY = Math.min(minY, p.y);
+            maxX = Math.max(maxX, p.x);
+            maxY = Math.max(maxY, p.y);
+          });
+
+          const w = Math.ceil(maxX - minX);
+          const h = Math.ceil(maxY - minY);
+          if (w < 2 || h < 2) return null;
+
+          const normalizedPath = points.map((p) => ({
+            x: p.x - minX,
+            y: p.y - minY,
+          }));
+
+          const c = document.createElement("canvas");
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext("2d");
+
+          // mask
+          ctx.beginPath();
+          normalizedPath.forEach((p, i) =>
+            i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)
+          );
+          ctx.closePath();
+          ctx.fillStyle = "white";
+          ctx.fill();
+
+          ctx.globalCompositeOperation = "source-in";
+
+          const temp = document.createElement("canvas");
+          temp.width = w;
+          temp.height = h;
+          const tctx = temp.getContext("2d");
+
+          tctx.drawImage(cameraCanvas, -minX, -minY);
+          tctx.drawImage(paintLayer, -minX, -minY);
+
+          ctx.drawImage(temp, 0, 0);
+
+          return {
+            id: crypto.randomUUID(),
+            canvas: c,
+            w,
+            h,
+            ax: w / 2,
+            ay: h / 2,
+            path: normalizedPath,
+          };
+        }
+
+        function stampAt(x, y) {
+          if (!stampBrush) return;
+          paintCtx.drawImage(
+            stampBrush.canvas,
+            x - stampBrush.ax,
+            y - stampBrush.ay
+          );
+        }
+
+        function createStampButton(stamp) {
+          const scale = 1;
+          const c = document.createElement("canvas");
+          const ctx = c.getContext("2d");
+
+          c.width = stamp.w * scale;
+          c.height = stamp.h * scale;
+
+          c.style.position = "absolute";
+          c.style.left = Math.random() * (window.innerWidth - c.width) + "px";
+          c.style.top =
+            Math.random() * (window.innerHeight - c.height - 120) + "px";
+          c.style.zIndex = 200;
+          c.style.cursor = "pointer";
+
+          function draw(active = false) {
+            ctx.clearRect(0, 0, c.width, c.height);
+
+            // draw stamp preview
+            ctx.drawImage(stamp.canvas, 0, 0, c.width, c.height);
+
+            // draw lasso border
+            ctx.beginPath();
+            stamp.path.forEach((p, i) => {
+              const x = p.x * scale;
+              const y = p.y * scale;
+              i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+            });
+            ctx.closePath();
+
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = active
+              ? "rgba(255,255,255,1)"
+              : "rgba(255,255,255,0.4)";
+            ctx.stroke();
+          }
+
+          // draw(false);
+
+          document
+            .querySelectorAll(".stampPresetCanvas")
+            .forEach((el) => el._setActive(false));
+
+          draw(true);
+
+          c.onclick = () => {
+            stampBrush = stamp;
+            activeStampId = stamp.id;
+            setTool("stamp");
+
+            document
+              .querySelectorAll(".stampPresetCanvas")
+              .forEach((el) => el._setActive(false));
+
+            draw(true);
+          };
+
+          c.className = "stampPresetCanvas";
+          c._setActive = draw;
+
+          document.body.appendChild(c);
+        }
+
+        /* ---------- POINTER EVENTS ---------- */
+
+        drawCanvas.onpointerdown = (e) => {
+          console.log("toolMode stamping", toolMode, stamping);
+          if (toolMode === "stamp" && stampBrush) {
+            stamping = true;
+            lastStampPos = { x: e.offsetX, y: e.offsetY };
+            stampAt(e.offsetX, e.offsetY);
+            drawCanvas.setPointerCapture(e.pointerId);
+            return;
+          }
+
+          drawingLasso = true;
+          stampBrush = null; // reset brush
+          lassoPoints = [{ x: e.offsetX, y: e.offsetY }];
+          drawCanvas.setPointerCapture(e.pointerId);
+        };
+
+        drawCanvas.onpointermove = (e) => {
+          if (stamping) {
+            const dx = e.offsetX - lastStampPos.x;
+            const dy = e.offsetY - lastStampPos.y;
+            const dist = Math.hypot(dx, dy);
+            const spacing = Math.max(8, stampBrush.w * 0.25);
+
+            if (dist >= spacing) {
+              stampAt(e.offsetX, e.offsetY);
+              lastStampPos = { x: e.offsetX, y: e.offsetY };
+            }
+            return;
+          }
+
+          if (!drawingLasso) return;
+
+          lassoPoints.push({ x: e.offsetX, y: e.offsetY });
+          drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+          drawCtx.beginPath();
+          lassoPoints.forEach((p, i) =>
+            i === 0 ? drawCtx.moveTo(p.x, p.y) : drawCtx.lineTo(p.x, p.y)
+          );
+          drawCtx.strokeStyle = "white";
+          drawCtx.stroke();
+        };
+
+        drawCanvas.onpointerup = (e) => {
+          console.log("toolMode stamping", toolMode, stamping);
+          drawCanvas.releasePointerCapture(e.pointerId);
+
+          if (stamping) {
+            stamping = false;
+            return;
+          }
+
+          drawingLasso = false;
+          drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+
+          if (lassoPoints.length < 3) return;
+
+          if (toolMode === "lasso") {
+            paintCtx.beginPath();
+            lassoPoints.forEach((p, i) =>
+              i === 0 ? paintCtx.moveTo(p.x, p.y) : paintCtx.lineTo(p.x, p.y)
+            );
+            paintCtx.closePath();
+            paintCtx.fillStyle = "rgba(255,255,255,0.6)";
+            paintCtx.fill();
+          }
+
+          if (toolMode === "stamp") {
+            const brush = createStampBrush(lassoPoints);
+            if (!brush) return;
+
+            stampPresets.push(brush);
+            stampBrush = brush;
+            activeStampId = brush.id;
+
+            createStampButton(brush);
+          }
+
+          lassoPoints = [];
+        };
+
+        // DOUBLE TAP DETECTION TO FLIP CAMERA
+        let lastTap = 0;
+        document
+          .getElementById("container")
+          .addEventListener("touchend", (e) => {
+            const currentTime = new Date().getTime();
+            const tapLength = currentTime - lastTap;
+            if (tapLength < 300 && tapLength > 0) {
+              // Double tap detected: flip camera
+              const newFacing =
+                currentFacing === "user" ? "environment" : "user";
+              startCamera(newFacing);
+              e.preventDefault();
+            }
+            lastTap = currentTime;
+          });
+
+        resizeAll();
+        window.addEventListener("resize", resizeAll);
+      })();
+    </script>
+  </body>
+</html>
